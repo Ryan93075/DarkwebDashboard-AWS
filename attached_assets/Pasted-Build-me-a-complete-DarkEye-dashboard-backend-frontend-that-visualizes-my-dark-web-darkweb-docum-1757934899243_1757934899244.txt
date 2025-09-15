@@ -1,0 +1,225 @@
+Build me a complete DarkEye dashboard (backend + frontend) that visualizes my dark-web darkweb_documents data.
+Use Node.js + Express + MongoDB for the backend and React + TailwindCSS + Recharts (or TradingView Lightweight Charts for the time graph) for the frontend. Make the UI dark mode and SOC/analyst-friendly.
+
+1) Data schema (single canonical record)
+
+All backend endpoints and the frontend should use this shape (this is the canonical, cleaned document):
+
+{
+  "onionurl": "exampledarksite.onion",
+  "label": "Threat",                  // Threat | Benign | Medium | Unknown
+  "risk_score": 78,                   // 0-100
+  "urgency": "high",                  // low | medium | high
+  "credentials": ["leaked_email@x", "user123"], // array of strings (show top 2)
+  "action_suggestion": "notify-corp",
+  "timestamp": "2025-09-15T12:30:00Z"  // ISO string
+}
+
+2) Backend requirements (Node + Express + MongoDB)
+
+DB: local.darkweb_documents (raw) and an optional preprocessed local.darkweb_dashboard (canonical docs above).
+
+Provide these API endpoints (JSON):
+
+a) GET /api/summary
+
+Returns overall counts and critical totals:
+
+{
+  "total_threats": 120,
+  "critical_threats": 18,          // risk_score > 50 OR urgency == "high"
+  "last_updated": "2025-09-15T12:30:00Z"
+}
+
+b) GET /api/threats?limit=50&page=1&sort=risk_desc
+
+Returns paginated list of canonical records (used for table/view). Support sorting by risk_score, timestamp, urgency. Response includes total count and array.
+
+c) GET /api/sites/top?limit=20
+
+Returns top onion sites sorted by highest risk_score (or aggregated severity) — used to show "indexed site url with severity":
+
+[{ "onionurl":"a.onion", "max_risk":95, "last_seen":"2025-09-15T...", "label":"Threat" }, ...]
+
+d) GET /api/agg/risk_ranges
+
+Return counts grouped by ranges for bar chart:
+
+[
+  {"range":"0-10","count":5},
+  {"range":"11-50","count":32},
+  {"range":"51-100","count":83}
+]
+
+e) GET /api/agg/labels
+
+Return classification distribution (pie chart):
+
+[ { "name":"Threat","value":70 }, { "name":"Benign","value":30 } ]
+
+f) GET /api/ts?from=2025-09-01&to=2025-09-15&interval=day
+
+Time-series for line/candlestick chart. Each point:
+
+// For line chart
+[{ "date":"2025-09-10", "count":5, "avg_risk":42 }, ...]
+
+// Optional candlestick-like point (adapted for risk volatility)
+[{ "date":"2025-09-10", "open":12, "high":85, "low":3, "close":78 }, ...]
+
+g) GET /api/credentials?search=email_or_term&limit=50&page=1
+
+Search leaked credentials across all docs and return matches with associated site:
+
+[
+  { "onionurl":"a.onion", "credential":"leaked_email@x", "risk_score":88, "timestamp":"..." },
+  ...
+]
+
+h) Security & extras
+
+Enable CORS for frontend host.
+
+Validate and sanitize query params.
+
+Provide a script/endpoint to rebuild canonical collection (mapping function that extracts/normalizes fields and slices credentials to top 2).
+
+3) Recommended MongoDB aggregation pipelines (examples)
+summary (critical count)
+[
+ { $match: {} },
+ { $group: {
+     _id: null,
+     total: { $sum: 1 },
+     critical: {
+       $sum: { $cond: [ { $or: [ { $gt: ["$risk.risk_score", 50] }, { $eq: ["$signals.urgency", "high"] } ] }, 1, 0 ] }
+     }
+ }}
+]
+
+label distribution
+[
+ { $group: { _id: "$classification.top_label", count: { $sum: 1 } } }
+]
+
+time-series (daily counts)
+[
+ { $addFields: { day: { $dateToString: { date: "$metadata.timestamp", format: "%Y-%m-%d" } } } },
+ { $group: { _id: "$day", count: { $sum: 1 }, avg_risk: { $avg: "$risk.risk_score" } } },
+ { $sort: { _id: 1 } }
+]
+
+credential search
+[
+ { $unwind: "$entities.credentials" },
+ { $match: { "entities.credentials.value": /searchTerm/i } },
+ { $project: { onionurl: "$crawl.domain", credential: "$entities.credentials.value", risk: "$risk.risk_score", timestamp: "$metadata.timestamp" } }
+]
+
+4) Frontend (React) — UI/UX spec & components
+
+Use React + Tailwind + Recharts. Consider lightweight-charts if you want TradingView style.
+
+Layout
+
+Header: title "DarkEye", last updated, quick filters (date range, label filter, severity slider).
+
+Top summary cards: Total threats, Critical threats (red), Avg risk, New today.
+
+Main grid:
+
+Left (wide): Time graph (trading-style line/area; optional candlestick-like for daily volatility).
+
+Right (stacked): Pie chart (classification), Risk bar chart (range buckets).
+
+Below:
+
+Indexed Sites table: list onion URLs with columns: Domain (clickable), Label, Max risk, Last seen, Urgency badge, Action.
+
+Leaked Credentials panel (collapsible/right-side): searchable input box. Shows results: onionurl, credential, risk_score, timestamp. Ability to click onion url to highlight in table.
+
+Alerts strip (top or right): show critical threads (risk>50 or urgency high) with red cards; allow “acknowledge / export CSV” actions.
+
+Interactions
+
+Clicking a site in the table highlights and filters charts to that site.
+
+Search in Credentials panel filters results live.
+
+Date range selector updates time chart and table.
+
+Pagination on table and credentials results.
+
+Export selected rows (CSV) and copy credential to clipboard.
+
+Responsive: grid collapses to single column on mobile.
+
+Visual & style
+
+Dark background: #0b1020 / #111827.
+
+Accent blues for normal, #ff3b30/red-600 for critical, #f59e0b for medium.
+
+Rounded cards (rounded-2xl), soft shadows, padding.
+
+Use badges for urgency (green/amber/red).
+
+5) Charts mapping to data
+
+Time Graph: use GET /api/ts → draw line (count) and optionally overlay avg_risk. Smooth curve, no dots, gradient fill, trading-like tooltip showing count and avg_risk.
+
+Pie Chart: GET /api/agg/labels.
+
+Bar Chart: GET /api/agg/risk_ranges.
+
+Candlestick (optional): use GET /api/ts with open/high/low/close fields computed per interval.
+
+Alerts list: call /api/threats?filter=critical&limit=10.
+
+6) Leaked credentials UX details
+
+Panel contains:
+
+Search box (auto-suggest) — query backend /api/credentials?search=term.
+
+Results table: onionurl, credential (masked option show/hide full), risk_score, timestamp, action_suggestion.
+
+Clicking an onion url navigates/highlights the site in main table and shows full doc.
+
+Ability to filter credentials by risk_score or label.
+
+Security: show credentials masked by default (e.g. l***@example.com) with explicit user action to reveal.
+
+7) Deliverables & acceptance criteria
+
+Backend: endpoints listed above implemented & documented (sample cURL for each). Data normalization script included.
+
+Frontend:
+
+Header + summary cards
+
+Time-series trading-style chart
+
+Pie and bar charts
+
+Indexed sites table with severity and urgency badges
+
+Leaked credentials searchable panel
+
+Alerts/critical list
+
+Usability: responsive, dark theme, keyboard accessible, credentials masked by default, export CSV support.
+
+Sample data: include a small seed dataset (10-20 canonical records) to demo charts/tables.
+
+README: setup instructions (how to seed DB, start backend, start frontend).
+
+8) Optional / Advanced
+
+Real-time updates: add Socket.io (backend emits on insert; frontend listens and updates charts/tables).
+
+Role-based UI: analyst vs viewer (masking, reveal controls).
+
+Rate-limited search: debounce front-end search (300ms).
+
+Analytics: top leaked domains, top leaked credential types (email vs username), downloadable reports.
